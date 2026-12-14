@@ -1,4 +1,4 @@
-import { Menu, Notice, Scope, TextFileView, WorkspaceLeaf, arrayBufferToBase64, setIcon } from "obsidian";
+import { Component, Menu, Notice, Scope, TFile, TextFileView, WorkspaceLeaf, arrayBufferToBase64, setIcon } from "obsidian";
 import type PencilCanvasPlugin from "./main";
 import { Brush, DrawingFile, Img, Stroke, Tool } from "./types";
 import { cutStroke, strokeHit, svgPath } from "./geometry";
@@ -74,7 +74,22 @@ interface TouchPt {
   palm: boolean;
 }
 
-export class DrawView extends TextFileView {
+/** Where a drawing surface lives: a tab of its own, or a card inside a note. */
+export interface SurfaceHost {
+  readonly file: TFile | null;
+  /** the drawing changed and should be written to its file */
+  save(): void;
+  /** this is the drawing the user is working in (for paste, and scrolling inside a note) */
+  isActive(): boolean;
+  /** true inside a note: plain scrolling belongs to the note until the card is in use */
+  inline: boolean;
+}
+
+/**
+ * The whole drawing experience — canvas, toolbar, gestures, ruler, images — mounted in any element.
+ * The drawing tab and the cards in notes are both thin hosts around one of these.
+ */
+export class DrawSurface extends Component {
   plugin: PencilCanvasPlugin;
   strokes: Stroke[] = [];
   images: Img[] = [];
@@ -133,25 +148,9 @@ export class DrawView extends TextFileView {
     if (this.popoverKind === "brush") this.openPopover("brush", true);
   };
 
-  constructor(leaf: WorkspaceLeaf, plugin: PencilCanvasPlugin) {
-    super(leaf);
+  constructor(plugin: PencilCanvasPlugin, public contentEl: HTMLElement, private host: SurfaceHost) {
+    super();
     this.plugin = plugin;
-    this.scope = new Scope(this.app.scope);
-    this.scope.register(["Mod"], "z", () => (this.undo(), false));
-    this.scope.register(["Mod", "Shift"], "z", () => (this.redo(), false));
-    this.scope.register(["Mod"], "y", () => (this.redo(), false));
-  }
-
-  getViewType() {
-    return VIEW_TYPE;
-  }
-
-  getIcon() {
-    return "pencil";
-  }
-
-  getDisplayText() {
-    return this.file?.basename ?? "Drawing";
   }
 
   // ------------------------------------------------------------- file data
@@ -177,7 +176,9 @@ export class DrawView extends TextFileView {
     this.sel = null;
     this.undoStack = [];
     this.redoStack = [];
-    if (doc?.view) {
+    if (!clear && this.camSet) {
+      /* keep the current view */
+    } else if (doc?.view) {
       this.cam = { ...doc.view };
       this.camSet = true;
     } else this.camSet = false;
@@ -205,12 +206,13 @@ export class DrawView extends TextFileView {
 
   private changed() {
     if (this.unreadable !== null) return;
-    this.requestSave();
+    this.host.save();
   }
 
   // ------------------------------------------------------------- lifecycle
 
-  async onOpen() {
+  onload() {
+    this.plugin.surfaces.add(this);
     const root = this.contentEl;
     root.empty();
     root.addClass("pc-root");
@@ -260,7 +262,9 @@ export class DrawView extends TextFileView {
     this.syncToolbar();
   }
 
-  async onClose() {
+  onunload() {
+    this.plugin.surfaces.delete(this);
+    this.closePopover();
     this.ro?.disconnect();
     this.plugin.lib.listeners.delete(this.libListener);
     window.clearTimeout(this.previewTimer);
@@ -337,7 +341,7 @@ export class DrawView extends TextFileView {
       el = new Image();
       this.imgCache.set(src, el);
       el.onload = () => this.requestRender();
-      el.src = this.app.vault.adapter.getResourcePath(src);
+      el.src = this.plugin.app.vault.adapter.getResourcePath(src);
     }
     return el.complete && el.naturalWidth > 0 ? el : null;
   }
@@ -1030,6 +1034,9 @@ export class DrawView extends TextFileView {
   }
 
   private onWheel(e: WheelEvent) {
+    // in a note, scrolling over a card scrolls the note until the card is being used
+    if (this.host.inline && !this.host.isActive() && !e.ctrlKey && !e.metaKey) return;
+    e.stopPropagation();
     e.preventDefault();
     const pos = this.local(e);
     const unit = e.deltaMode === 1 ? 32 : 1;
@@ -1050,6 +1057,16 @@ export class DrawView extends TextFileView {
       this.stage.toggleClass("can-pan", down);
       e.preventDefault();
       return;
+    }
+    if (down && this.host.inline && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      // a card in a note has no tab of its own to carry these shortcuts
+      const k = e.key.toLowerCase();
+      if (k === "z" || k === "y") {
+        e.preventDefault();
+        if (k === "y" || e.shiftKey) this.redo();
+        else this.undo();
+        return;
+      }
     }
     if (!down || e.ctrlKey || e.metaKey || e.altKey) return;
     if (this.sel && (e.key === "Delete" || e.key === "Backspace")) return this.deleteSel();
@@ -1206,7 +1223,7 @@ export class DrawView extends TextFileView {
   }
 
   private onPaste(e: ClipboardEvent) {
-    if (this.app.workspace.getActiveViewOfType(DrawView) !== this) return;
+    if (!this.host.isActive()) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
     const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
@@ -1238,7 +1255,7 @@ export class DrawView extends TextFileView {
 
   /** Save the picture as an attachment in the vault and place it in the middle of the screen. */
   private async insertImage(blob: Blob, name: string | undefined, offset: number) {
-    if (!this.file || this.unreadable !== null) return;
+    if (!this.host.file || this.unreadable !== null) return;
     try {
       const sub = (blob.type.split("/")[1] || "png").toLowerCase();
       const ext = sub === "jpeg" ? "jpg" : sub === "svg+xml" ? "svg" : sub.replace(/[^a-z0-9]/g, "") || "png";
@@ -1259,8 +1276,8 @@ export class DrawView extends TextFileView {
         };
         el.src = url;
       });
-      const path = await this.app.fileManager.getAvailablePathForAttachment(fileName, this.file.path);
-      await this.app.vault.createBinary(path, await blob.arrayBuffer());
+      const path = await this.plugin.app.fileManager.getAvailablePathForAttachment(fileName, this.host.file.path);
+      await this.plugin.app.vault.createBinary(path, await blob.arrayBuffer());
       const z = this.cam.zoom;
       const fit = Math.min(1, (this.w * 0.6) / size.w, (this.h * 0.6) / size.h);
       const shift = (offset * 24) / z;
@@ -1716,7 +1733,7 @@ export class DrawView extends TextFileView {
     for (const im of this.images) {
       try {
         const ext = (/\.([^.]+)$/.exec(im.src)?.[1] ?? "png").toLowerCase();
-        const data = arrayBufferToBase64(await this.app.vault.adapter.readBinary(im.src));
+        const data = arrayBufferToBase64(await this.plugin.app.vault.adapter.readBinary(im.src));
         const deg = +((im.r * 180) / Math.PI).toFixed(3);
         parts.push(
           `<image href="data:${mimes[ext] ?? "image/png"};base64,${data}" x="${f(im.x - im.w / 2)}" y="${f(im.y - im.h / 2)}" width="${f(im.w)}" height="${f(im.h)}" preserveAspectRatio="none"${deg ? ` transform="rotate(${deg} ${f(im.x)} ${f(im.y)})"` : ""}/>`
@@ -1737,15 +1754,79 @@ export class DrawView extends TextFileView {
 
   async exportSvg() {
     const svg = await this.toSvg();
-    if (!svg || !this.file) {
+    if (!svg || !this.host.file) {
       new Notice("Nothing to export yet.");
       return;
     }
-    const dir = this.file.parent && this.file.parent.path !== "/" ? this.file.parent.path + "/" : "";
-    const path = `${dir}${this.file.basename}.svg`;
-    const existing = this.app.vault.getAbstractFileByPath(path);
-    if (existing) await this.app.vault.adapter.write(path, svg);
-    else await this.app.vault.create(path, svg);
+    const dir = this.host.file.parent && this.host.file.parent.path !== "/" ? this.host.file.parent.path + "/" : "";
+    const path = `${dir}${this.host.file.basename}.svg`;
+    const existing = this.plugin.app.vault.getAbstractFileByPath(path);
+    if (existing) await this.plugin.app.vault.adapter.write(path, svg);
+    else await this.plugin.app.vault.create(path, svg);
     new Notice(`Exported ${path}`);
+  }
+}
+
+/** A drawing in a tab of its own. */
+export class DrawView extends TextFileView {
+  plugin: PencilCanvasPlugin;
+  surface: DrawSurface;
+
+  constructor(leaf: WorkspaceLeaf, plugin: PencilCanvasPlugin) {
+    super(leaf);
+    this.plugin = plugin;
+    const view = this;
+    this.surface = new DrawSurface(plugin, this.contentEl, {
+      get file() {
+        return view.file;
+      },
+      save: () => this.requestSave(),
+      isActive: () => this.app.workspace.getActiveViewOfType(DrawView) === this,
+      inline: false,
+    });
+    this.scope = new Scope(this.app.scope);
+    this.scope.register(["Mod"], "z", () => (this.surface.undo(), false));
+    this.scope.register(["Mod", "Shift"], "z", () => (this.surface.redo(), false));
+    this.scope.register(["Mod"], "y", () => (this.surface.redo(), false));
+  }
+
+  getViewType() {
+    return VIEW_TYPE;
+  }
+
+  getIcon() {
+    return "pencil";
+  }
+
+  getDisplayText() {
+    return this.file?.basename ?? "Drawing";
+  }
+
+  getViewData(): string {
+    return this.surface.getViewData();
+  }
+
+  setViewData(data: string, clear: boolean) {
+    this.surface.setViewData(data, clear);
+  }
+
+  clear() {
+    this.surface.clear();
+  }
+
+  async onOpen() {
+    this.addChild(this.surface);
+  }
+
+  async onClose() {
+    this.removeChild(this.surface);
+  }
+
+  toggleEraser() {
+    this.surface.toggleEraser();
+  }
+
+  exportSvg() {
+    return this.surface.exportSvg();
   }
 }

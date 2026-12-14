@@ -547,3 +547,45 @@
   -webkit-user-select: none;
   user-select: none;
 }
+
+/* ---- a drawing card inside a note ---- */
+.pc-note-host.internal-embed,
+.pc-note-host {
+  display: block;
+}
+.pc-note-card {
+  position: relative;
+  width: 100%;
+  margin: 4px 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--background-primary);
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+.pc-note-card.is-active {
+  border-color: var(--interactive-accent);
+}
+.pc-note-card > .pc-root {
+  position: absolute;
+  inset: 0;
+}
+.markdown-source-view.mod-cm6 .cm-embed-block .pc-note-card {
+  margin: 0;
+}
+.pc-suggest {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pc-suggest-icon {
+  display: flex;
+  color: var(--text-muted);
+}
+.pc-suggest-note {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}

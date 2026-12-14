@@ -3,6 +3,7 @@ import type PencilCanvasPlugin from "./main";
 import { DrawingFile, Img, Stroke } from "./types";
 import { drawingBounds, parseDrawing, serializeDrawing } from "./doc";
 import { Ink, InkBar, buildInkBar } from "./ink";
+import { NoteCard } from "./card";
 
 /** Longest side of the preview bitmap, in device pixels. */
 const MAX_PX = 3072;
@@ -40,6 +41,8 @@ export class PencilEmbed extends Component {
   private dirty = false;
   private lastSaved: string | null = null;
   private ink: Ink;
+  /** in a note the embed is a full drawing card instead of a picture */
+  private card: NoteCard | null = null;
 
   constructor(private plugin: PencilCanvasPlugin, private containerEl: HTMLElement, private file: TFile) {
     super();
@@ -62,6 +65,10 @@ export class PencilEmbed extends Component {
     this.nodeEl = el.closest(".canvas-node") as HTMLElement | null;
     this.boxEl = el.closest(".canvas-node-container") as HTMLElement | null;
     this.inCanvas = !!this.nodeEl && !!this.boxEl;
+    if (!this.inCanvas) {
+      this.card = this.addChild(new NoteCard(this.plugin, el, this.file));
+      return;
+    }
     el.addClass("pc-embed-host");
     this.root = el.createDiv({ cls: "pc-embed" + (this.inCanvas ? " is-card" : "") });
     this.canvas = this.root.createEl("canvas");
@@ -106,6 +113,7 @@ export class PencilEmbed extends Component {
   }
 
   onunload() {
+    if (this.card) return;
     this.ink.finish(true);
     this.endSession(false);
     this.flush();
@@ -115,6 +123,7 @@ export class PencilEmbed extends Component {
 
   /** Called by Obsidian once the embed is in place. */
   async loadFile() {
+    if (this.card) return this.card.loadFile();
     await this.read();
   }
 

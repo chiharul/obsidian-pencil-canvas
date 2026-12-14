@@ -1,8 +1,9 @@
-import { Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, App, normalizePath } from "obsidian";
+import { Editor, EditorPosition, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, App, normalizePath } from "obsidian";
 import { BrushLibrary } from "./brushes";
 import { importBrushFile } from "./import";
 import { Settings } from "./types";
-import { DrawView, FILE_EXT, VIEW_TYPE } from "./view";
+import { DrawSurface, DrawView, FILE_EXT, VIEW_TYPE } from "./view";
+import { InsertDrawingSuggest } from "./slash";
 import { PencilEmbed } from "./embed";
 import { CanvasInk, inkPathFor } from "./annotate";
 
@@ -27,6 +28,8 @@ export default class PencilCanvasPlugin extends Plugin {
   lib = new BrushLibrary();
   private saveTimer = 0;
   private inks = new Map<any, CanvasInk>();
+  /** every open drawing: tabs and cards in notes */
+  surfaces = new Set<DrawSurface>();
 
   async onload() {
     const d = defaults();
@@ -46,6 +49,17 @@ export default class PencilCanvasPlugin extends Plugin {
     this.registerExtensions([FILE_EXT], VIEW_TYPE);
 
     this.registerEmbeds();
+    // Notes that were already open when the plugin was switched on (or off) still show the old
+    // embeds: draw them again so drawing cards appear (or go back to plain file embeds).
+    this.app.workspace.onLayoutReady(() => this.refreshNotesWithDrawings());
+    this.register(() => this.refreshNotesWithDrawings());
+    // "/applepencilcanvas" in a note inserts a drawing card
+    this.registerEditorSuggest(new InsertDrawingSuggest(this));
+    this.addCommand({
+      id: "insert-drawing-card",
+      name: "Insert Apple Pencil canvas",
+      editorCallback: (editor, ctx) => this.insertDrawingCard(editor, ctx.file),
+    });
     // an ink layer over every open Canvas
     this.app.workspace.onLayoutReady(() => this.attachInk());
     this.registerEvent(this.app.workspace.on("layout-change", () => this.attachInk()));
@@ -168,6 +182,39 @@ export default class PencilCanvasPlugin extends Plugin {
     });
   }
 
+  private refreshNotesWithDrawings() {
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const file = (leaf.view as any).file as TFile | undefined;
+      const embeds = file ? this.app.metadataCache.getFileCache(file)?.embeds : undefined;
+      if (!embeds?.some((e) => e.link.split("#")[0].toLowerCase().endsWith("." + FILE_EXT))) continue;
+      try {
+        (leaf as any).rebuildView?.();
+      } catch {
+        /* the note shows its old embeds until it is reopened */
+      }
+    }
+  }
+
+  /** Make a new drawing next to the note's attachments and embed it where the cursor is. */
+  async insertDrawingCard(editor: Editor, note: TFile | null, from?: EditorPosition, to?: EditorPosition) {
+    try {
+      const n = new Date();
+      const two = (v: number) => String(v).padStart(2, "0");
+      const name = `Drawing ${n.getFullYear()}-${two(n.getMonth() + 1)}-${two(n.getDate())} ${two(n.getHours())}.${two(n.getMinutes())}.${two(n.getSeconds())}.${FILE_EXT}`;
+      const path = await this.app.fileManager.getAvailablePathForAttachment(name, note?.path ?? "");
+      const file = await this.app.vault.create(path, "");
+      const link = "!" + this.app.fileManager.generateMarkdownLink(file, note?.path ?? "");
+      const at = from ?? editor.getCursor();
+      // the card wants a line of its own
+      const before = at.ch > 0 && editor.getLine(at.line).slice(0, at.ch).trim() ? "\n" : "";
+      editor.replaceRange(before + link + "\n", at, to ?? at);
+      editor.setCursor({ line: at.line + (before ? 2 : 1), ch: 0 });
+    } catch (e) {
+      new Notice("Pencil Canvas: could not insert a drawing.");
+      console.error(e);
+    }
+  }
+
   /** Open a drawing for editing, reusing a tab that already shows it. */
   openDrawing(file: TFile) {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
@@ -202,10 +249,8 @@ export default class PencilCanvasPlugin extends Plugin {
     window.clearTimeout(this.saveTimer);
   }
 
-  eachView(fn: (v: DrawView) => void) {
-    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
-      if (leaf.view instanceof DrawView) fn(leaf.view);
-    }
+  eachView(fn: (v: DrawSurface) => void) {
+    this.surfaces.forEach(fn);
   }
 
   saveSettings() {
