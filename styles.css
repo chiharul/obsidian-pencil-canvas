@@ -561,12 +561,12 @@
   border-radius: 10px;
   overflow: hidden;
   background: var(--background-primary);
-  touch-action: none;
   -webkit-user-select: none;
   user-select: none;
   cursor: default;
 }
 .pc-note-card.is-active {
+  touch-action: none;
   border-color: var(--interactive-accent);
 }
 .pc-note-card > .pc-root {
@@ -588,4 +588,33 @@
 .pc-suggest-note {
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
+}
+
+/* a note card is locked until tapped: the cover takes the first tap and lets swipes scroll the note */
+.pc-note-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  cursor: pointer;
+  touch-action: pan-x pan-y;
+}
+.pc-note-card.is-active .pc-note-cover {
+  display: none;
+}
+.pc-note-card:not(.is-active) .pc-toolbar,
+.pc-note-card:not(.is-active) .pc-popover,
+.pc-note-card:not(.is-active) .pc-ruler {
+  display: none;
+}
+.pc-note-cover-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  opacity: 0.85;
 }

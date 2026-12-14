@@ -51,13 +51,24 @@ export class NoteCard extends Component {
     for (const t of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "touchstart", "touchmove", "touchend", "keydown", "keyup", "keypress", "beforeinput", "input", "paste", "copy", "cut", "contextmenu", "dragstart"] as const) {
       this.registerDomEvent(this.root, t, mine);
     }
-    // the card is "in use" from a press inside it until a press anywhere else
+    // Locked until clicked or tapped: a cover over the drawing takes that first tap (so it never
+    // draws) and lets swipes scroll the note. A press anywhere outside the card locks it again.
+    const cover = this.root.createDiv("pc-note-cover");
+    cover.createDiv({ cls: "pc-note-cover-hint", text: "Tap to draw" });
+    // only a real tap or click unlocks it: a drag or a pencil stroke across a locked card does nothing
+    let down: { x: number; y: number } | null = null;
+    this.registerDomEvent(cover, "pointerdown", (e) => (down = { x: e.clientX, y: e.clientY }));
+    this.registerDomEvent(cover, "click", (e) => {
+      e.preventDefault();
+      const moved = down ? Math.hypot(e.clientX - down.x, e.clientY - down.y) : 0;
+      down = null;
+      if (moved < 10) this.setActive(true);
+    });
     this.registerDomEvent(
       document,
       "pointerdown",
       (e) => {
-        this.active = this.root.contains(e.target as Node);
-        this.root.toggleClass("is-active", this.active);
+        if (this.active && !this.root.contains(e.target as Node)) this.setActive(false);
       },
       { capture: true }
     );
@@ -67,6 +78,17 @@ export class NoteCard extends Component {
         if (f === this.file) this.reload();
       })
     );
+  }
+
+  private setActive(on: boolean) {
+    if (this.active === on) return;
+    this.active = on;
+    this.root.toggleClass("is-active", on);
+    if (on) this.root.querySelector<HTMLElement>(".pc-stage")?.focus({ preventScroll: true });
+    else {
+      this.surface.closePopover();
+      this.flush();
+    }
   }
 
   onunload() {

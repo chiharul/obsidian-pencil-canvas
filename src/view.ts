@@ -1506,7 +1506,7 @@ export class DrawSurface extends Component {
     this.ui.zoom?.setText(Math.round(this.cam.zoom * 100) + "%");
   }
 
-  private closePopover() {
+  closePopover() {
     this.popover?.remove();
     this.popover = null;
     this.popoverKind = "";
